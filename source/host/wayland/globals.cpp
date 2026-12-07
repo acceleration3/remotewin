@@ -1,5 +1,6 @@
 #include "host/wayland/globals.hpp"
 
+#include "host/geometry/size.hpp"
 #include "logging/logger.hpp"
 
 #include <alpha-modifier-v1-client-protocol.h>
@@ -16,6 +17,7 @@
 #include <xdg-activation-v1-client-protocol.h>
 #include <xdg-decoration-unstable-v1-client-protocol.h>
 #include <xdg-dialog-v1-client-protocol.h>
+#include <xdg-output-unstable-v1-client-protocol.h>
 #include <xdg-shell-client-protocol.h>
 #include <xdg-toplevel-icon-v1-client-protocol.h>
 
@@ -36,6 +38,7 @@ constexpr std::uint32_t kShmVersion = 1;
 constexpr std::uint32_t kDmabufVersion = 5;
 constexpr std::uint32_t kOutputVersion = 2;
 constexpr std::uint32_t kCursorShapeVersion = 1;
+constexpr std::uint32_t kXdgOutputVersion = 3;
 
 void pong(void* , xdg_wm_base* base, std::uint32_t serial) { xdg_wm_base_pong(base, serial); }
 
@@ -50,10 +53,12 @@ Proxy* bound(wl_registry* registry, std::uint32_t name, const wl_interface* inte
     return static_cast<Proxy*>(wl_registry_bind(registry, name, interface, std::min(offered, wanted)));
 }
 
-void output_geometry(void*, wl_output*, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
-                     const char*, const char*, std::int32_t) {}
-void output_mode(void*, wl_output*, std::uint32_t, std::int32_t, std::int32_t, std::int32_t) {}
 void output_done(void*, wl_output*) {}
+
+void logical_placed(void*, zxdg_output_v1*, std::int32_t, std::int32_t) {}
+void logical_done(void*, zxdg_output_v1*) {}
+void logical_named(void*, zxdg_output_v1*, const char*) {}
+void logical_described(void*, zxdg_output_v1*, const char*) {}
 
 }
 
@@ -76,7 +81,11 @@ Globals::Globals(wl_display* display) : display_(display) {
 }
 
 Globals::~Globals() {
-    for (const Output& output : outputs_) destroy(output.output);
+    for (const Output& output : outputs_) {
+        destroy(output.logical);
+        destroy(output.output);
+    }
+    destroy(xdg_output_);
     destroy(dialog_);
     destroy(alpha_modifier_);
     destroy(presentation_);
@@ -159,13 +168,36 @@ void Globals::bind(std::uint32_t name, const char* interface, std::uint32_t vers
         alpha_modifier_ = bound<wp_alpha_modifier_v1>(r, name, &wp_alpha_modifier_v1_interface, version, 1);
     } else if (kind == xdg_wm_dialog_v1_interface.name) {
         dialog_ = bound<xdg_wm_dialog_v1>(r, name, &xdg_wm_dialog_v1_interface, version, 1);
+    } else if (kind == zxdg_output_manager_v1_interface.name) {
+        xdg_output_ = bound<zxdg_output_manager_v1>(r, name, &zxdg_output_manager_v1_interface, version,
+                                                    kXdgOutputVersion);
+        for (Output& output : outputs_) measure_logically(output);
     } else if (kind == wl_output_interface.name && version >= kOutputVersion) {
         auto* output = bound<wl_output>(r, name, &wl_output_interface, version, kOutputVersion);
-        outputs_.push_back(Output{name, output, 1});
-        static constexpr wl_output_listener kOutput{&output_geometry, &output_mode, &output_done,
+        outputs_.push_back(Output{name, output});
+        static constexpr wl_output_listener kOutput{&Globals::output_placed, &Globals::output_moded, &output_done,
                                                     &Globals::output_scaled};
         wl_output_add_listener(output, &kOutput, this);
+        measure_logically(outputs_.back());
     }
+}
+
+void Globals::measure_logically(Output& output) {
+    if (xdg_output_ == nullptr || output.logical != nullptr) return;
+    output.logical = zxdg_output_manager_v1_get_xdg_output(xdg_output_, output.output);
+    static constexpr zxdg_output_v1_listener kLogical{&logical_placed, &Globals::logical_sized, &logical_done,
+                                                      &logical_named, &logical_described};
+    zxdg_output_v1_add_listener(output.logical, &kLogical, this);
+}
+
+Globals::Output* Globals::output_of(const wl_output* output) noexcept {
+    const auto found = std::ranges::find(outputs_, output, &Output::output);
+    return found != outputs_.end() ? &*found : nullptr;
+}
+
+Globals::Output* Globals::output_of(const zxdg_output_v1* logical) noexcept {
+    const auto found = std::ranges::find(outputs_, logical, &Output::logical);
+    return found != outputs_.end() ? &*found : nullptr;
 }
 
 wl_seat* Globals::bind_seat() const {
@@ -176,16 +208,29 @@ void Globals::withdrawn(void* self, wl_registry* , std::uint32_t name) {
     auto* globals = static_cast<Globals*>(self);
     std::erase_if(globals->outputs_, [name](const Output& output) {
         if (output.name != name) return false;
+        destroy(output.logical);
         destroy(output.output);
         return true;
     });
 }
 
+void Globals::output_placed(void* self, wl_output* output, std::int32_t , std::int32_t , std::int32_t ,
+                            std::int32_t , std::int32_t , const char* , const char* , std::int32_t transform) {
+    if (Output* known = static_cast<Globals*>(self)->output_of(output)) known->scale.transform(transform);
+}
+
+void Globals::output_moded(void* self, wl_output* output, std::uint32_t flags, std::int32_t width,
+                           std::int32_t height, std::int32_t ) {
+    if ((flags & WL_OUTPUT_MODE_CURRENT) == 0) return;
+    if (Output* known = static_cast<Globals*>(self)->output_of(output)) known->scale.mode(Size{width, height});
+}
+
 void Globals::output_scaled(void* self, wl_output* output, std::int32_t factor) {
-    auto* globals = static_cast<Globals*>(self);
-    for (Output& known : globals->outputs_) {
-        if (known.output == output) known.scale = std::max(1, factor);
-    }
+    if (Output* known = static_cast<Globals*>(self)->output_of(output)) known->scale.whole(factor);
+}
+
+void Globals::logical_sized(void* self, zxdg_output_v1* logical, std::int32_t width, std::int32_t height) {
+    if (Output* known = static_cast<Globals*>(self)->output_of(logical)) known->scale.logical(Size{width, height});
 }
 
 void Globals::presentation_clock(void* self, wp_presentation* , std::uint32_t clock) {
@@ -193,8 +238,8 @@ void Globals::presentation_clock(void* self, wp_presentation* , std::uint32_t cl
 }
 
 double Globals::output_scale() const noexcept {
-    int scale = 1;
-    for (const Output& output : outputs_) scale = std::max(scale, output.scale);
+    double scale = 1.0;
+    for (const Output& output : outputs_) scale = std::max(scale, output.scale.value());
     return scale;
 }
 
@@ -218,6 +263,7 @@ std::string Globals::describe() const {
     say("wp_presentation (monotonic)", presentation() != nullptr);
     say("wp_alpha_modifier_v1", alpha_modifier_ != nullptr);
     say("xdg_wm_dialog_v1", dialog_ != nullptr);
+    say("zxdg_output_manager_v1", xdg_output_ != nullptr);
     return line;
 }
 

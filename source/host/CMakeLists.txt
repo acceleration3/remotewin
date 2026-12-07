@@ -31,7 +31,8 @@ foreach(protocol
         unstable/pointer-constraints/pointer-constraints-unstable-v1
         unstable/relative-pointer/relative-pointer-unstable-v1
         unstable/keyboard-shortcuts-inhibit/keyboard-shortcuts-inhibit-unstable-v1
-        unstable/xdg-decoration/xdg-decoration-unstable-v1)
+        unstable/xdg-decoration/xdg-decoration-unstable-v1
+        unstable/xdg-output/xdg-output-unstable-v1)
     get_filename_component(name "${protocol}" NAME)
     set(xml "${WAYLAND_PROTOCOLS_DIR}/${protocol}.xml")
     add_custom_command(
@@ -79,6 +80,7 @@ add_library(rwin_link STATIC
     mirror/mirror_scope.cpp
     mirror/picture_limits.cpp
     mirror/settled_room.cpp
+    wayland/output_scale.cpp
 )
 add_library(rwin::link ALIAS rwin_link)
 target_link_libraries(rwin_link PUBLIC rwin::proto rwin::logging)

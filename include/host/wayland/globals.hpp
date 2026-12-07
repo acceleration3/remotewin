@@ -1,5 +1,7 @@
 #pragma once
 
+#include "host/wayland/output_scale.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,6 +28,8 @@ struct zwp_linux_dmabuf_v1;
 struct zwp_pointer_constraints_v1;
 struct zwp_relative_pointer_manager_v1;
 struct zxdg_decoration_manager_v1;
+struct zxdg_output_manager_v1;
+struct zxdg_output_v1;
 
 namespace rwin::host {
 class Globals {
@@ -76,13 +80,23 @@ private:
     struct Output {
         std::uint32_t name = 0;
         wl_output* output = nullptr;
-        int scale = 1;
+        zxdg_output_v1* logical = nullptr;
+        OutputScale scale;
     };
 
     static void announced(void* self, wl_registry* registry, std::uint32_t name, const char* interface,
                           std::uint32_t version);
     static void withdrawn(void* self, wl_registry* registry, std::uint32_t name);
+    static void output_placed(void* self, wl_output* output, std::int32_t x, std::int32_t y, std::int32_t width_mm,
+                              std::int32_t height_mm, std::int32_t subpixel, const char* make, const char* model,
+                              std::int32_t transform);
+    static void output_moded(void* self, wl_output* output, std::uint32_t flags, std::int32_t width,
+                             std::int32_t height, std::int32_t refresh);
     static void output_scaled(void* self, wl_output* output, std::int32_t factor);
+    static void logical_sized(void* self, zxdg_output_v1* logical, std::int32_t width, std::int32_t height);
+    Output* output_of(const wl_output* output) noexcept;
+    Output* output_of(const zxdg_output_v1* logical) noexcept;
+    void measure_logically(Output& output);
     static void presentation_clock(void* self, wp_presentation* presentation, std::uint32_t clock);
     void bind(std::uint32_t name, const char* interface, std::uint32_t version);
 
@@ -112,6 +126,7 @@ private:
     bool presentation_monotonic_ = false;
     wp_alpha_modifier_v1* alpha_modifier_ = nullptr;
     xdg_wm_dialog_v1* dialog_ = nullptr;
+    zxdg_output_manager_v1* xdg_output_ = nullptr;
     std::vector<Output> outputs_;
 };
 
