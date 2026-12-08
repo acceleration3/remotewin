@@ -2,6 +2,7 @@
 
 #include "guest/session/outbox.hpp"
 #include "guest/windows/app_id_resolver.hpp"
+#include "guest/windows/latest_moves.hpp"
 #include "guest/windows/maximized_position.hpp"
 #include "guest/windows/process_tree.hpp"
 #include "guest/windows/move_size_report.hpp"
@@ -45,8 +46,8 @@ constexpr std::array<std::pair<DWORD, DWORD>, 8> kHookedEvents{{
 }};
 
 constexpr std::chrono::milliseconds kSweepEvery{1000};
-constexpr std::chrono::milliseconds kFrameSettles{20};
-constexpr std::chrono::milliseconds kFrameSettlesLate{40};
+constexpr std::chrono::milliseconds kFrameSettles{0};
+constexpr std::chrono::milliseconds kFrameSettlesLate{0};
 
 thread_local WindowWatch* listening = nullptr;
 
@@ -187,6 +188,7 @@ void WindowWatch::serve(Parts& parts) {
             const std::lock_guard held{requests_lock_};
             asked.swap(requests_);
         }
+        drop_superseded_moves(asked);
         for (const Request& request : asked) carry_out(parts, request);
         settle(parts);
         if (settings_.changed()) {
@@ -201,6 +203,26 @@ void WindowWatch::serve(Parts& parts) {
         const auto due = parts.zorder.due();
         if (parts.restack || (due.has_value() && Clock::now() >= *due)) parts.zorder.look(Clock::now());
         parts.restack = false;
+    }
+}
+
+void WindowWatch::drop_superseded_moves(std::vector<Request>& asked) {
+    std::vector<WindowMove> moves;
+    for (const Request& request : asked) {
+        if (const auto* move = std::get_if<WindowMove>(&request)) moves.push_back(*move);
+    }
+    const std::vector<bool> latest = latest_moves(moves);
+    std::size_t index = 0;
+    for (auto entry = asked.begin(); entry != asked.end();) {
+        if (std::get_if<WindowMove>(&*entry) == nullptr) {
+            ++entry;
+            continue;
+        }
+        if (latest[index++]) {
+            ++entry;
+        } else {
+            entry = asked.erase(entry);
+        }
     }
 }
 
@@ -235,6 +257,7 @@ void WindowWatch::take(Parts& parts, const Event& event) {
             break;
         case EVENT_OBJECT_LOCATIONCHANGE:
             parts.tracker.changed(event.window, Change::Moved);
+            keep_maximized_centred(parts, event.window);
             if (std::none_of(parts.settling.begin(), parts.settling.end(),
                              [&](const Parts::Settling& entry) { return entry.window == event.window; })) {
                 parts.settling.push_back(Parts::Settling{event.window, Clock::now() + kFrameSettles, true});
@@ -328,7 +351,11 @@ void WindowWatch::carry_out(Parts& parts, const Request& request) {
         return;
     }
     if (const auto* move = std::get_if<WindowMove>(&request)) {
-        if (void* window = directory_.handle_of(move->window)) place(window, move->frame, settings_.work_area());
+        if (void* window = directory_.handle_of(move->window)) {
+            place(window, move->frame, settings_.work_area());
+            parts.tracker.refresh(window);
+            keep_maximized_centred(parts, window);
+        }
         return;
     }
     if (const auto* dismissal = std::get_if<Dismissal>(&request)) {

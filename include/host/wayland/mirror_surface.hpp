@@ -66,7 +66,7 @@ public:
     void crop_to(Size logical);
     void fit_to(Size logical);
     [[nodiscard]] ViewMapping mapping() const noexcept;
-    void letterbox(const Box& window);
+    void letterbox(const Box& window, std::uint8_t alpha = 0xFF);
     void drop_letterbox();
 
     void shape_input(std::vector<Box> picture_rects);

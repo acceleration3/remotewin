@@ -39,6 +39,7 @@ add_executable(remotewin-guest
     windows/app_id_resolver.cpp
     windows/desktop_settings.cpp
     windows/kernel_handle.cpp
+    windows/latest_moves.cpp
     windows/marker_window.cpp
     windows/maximized_position.cpp
     windows/min_max_reader.cpp

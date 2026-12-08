@@ -169,7 +169,12 @@ void WindowMirror::make_surface() {
     surface_->rescaled.connect([this] { rescaled(); });
     surface_->picture_resized.connect([this] { picture_changed(); });
     surface_->shared_refused.connect([this](const std::string& why) { shared_refused(window(), why); });
-    surface_->presented.connect([this](const FrameStamps& stamps) { presented(stamps); });
+    surface_->presented.connect([this](const FrameStamps& stamps) {
+        if (stamps.refresh_ns > 0) {
+            refresh_interval_ = std::chrono::ceil<std::chrono::milliseconds>(std::chrono::nanoseconds{stamps.refresh_ns});
+        }
+        presented(stamps);
+    });
     surface_->first_mapped.connect([this] {
         mapped_at_ = now_ns();
         mapped_now(window());
@@ -247,6 +252,7 @@ void WindowMirror::drop_surface() {
     made_against_ = 0;
     pointer_.reset();
     configure_ = ToplevelConfigure{};
+    moves_.reset();
     held_ = false;
     taken_ = Size{};
     caption_.clear();
@@ -328,9 +334,9 @@ void WindowMirror::rescaled() {
 void WindowMirror::resized_in_guest() {
     if (toplevel_ == nullptr || !toplevel_->configured()) return;
     const Size natural = logical_of(picture_);
-    if (wanted_.has_value() && natural == *wanted_) {
+    if (wanted_.has_value() && natural == *wanted_ && moves_.idle()) {
         wanted_.reset();
-    } else if (!wanted_.has_value() && !configure_.size.empty() && !held_ && !window_.maximized()
+    } else if (!wanted_.has_value() && !configure_.resizing && !configure_.size.empty() && !held_ && !window_.maximized()
                && natural != configure_.size) {
         resized_by_guest(window());
     }
@@ -345,6 +351,9 @@ void WindowMirror::follow(const GuestWindow& window) {
     style_ = Win32Style{window};
     limits_ = window.limits();
     moves_.reported(window.frame());
+    // Mid-resize the picture trails the frame, so their difference is lag, not
+    // padding; it is only learned from a settled window.
+    if (!configure_.resizing && moves_.idle()) settled_padding_ = window.picture_padding();
     const ViewMapping view = mapping();
     const GuestWindow::Margins margins = window.margins();
     const Box band = view.logical_box(Box{0, 0, margins.left, margins.top});
@@ -390,7 +399,8 @@ void WindowMirror::apply_limits() {
 }
 
 PictureLimits WindowMirror::picture_limits() const noexcept {
-    return PictureLimits::of(limits_, window_.margins(), window_.picture_padding(), kit_.desktop.work_area.size());
+    const Size room = ConfigureMeaning::work_area_limit(configure_, kit_.desktop.work_area.size());
+    return PictureLimits::of(limits_, window_.margins(), settled_padding_, room);
 }
 
 Size WindowMirror::logical_limit(Size picture) const noexcept {
@@ -477,21 +487,35 @@ bool WindowMirror::covers_monitor() const noexcept {
 
 void WindowMirror::configured(const ToplevelConfigure& configure) {
     const bool was_activated = configure_.activated;
+    const bool was_resizing = configure_.resizing;
+    const Size previous_limit = picture_limits().largest;
     configure_ = configure;
     const PictureLimits limits = picture_limits();
     const ConfigureMeaning meaning = ConfigureMeaning::of(
         configure, ConfigureMeaning::Guest{logical_of(picture_), logical_limit(limits.smallest),
                                            logical_limit(limits.largest), style_.sizable()});
     held_ = meaning.held();
+    if (limits.largest != previous_limit) apply_limits();
     if (std::exchange(minimize_owed_, false)) toplevel_->minimize();
-    if (!configure.resizing) resize_edges_ = 0;
+    if (configure.resizing) moves_.begin_resize(refresh_interval_);
     if (meaning.kind == ConfigureMeaning::Kind::Placed) {
         maximize_.compositor_insists(false, now_ns());
     } else {
         maximize_.compositor_says(configure.maximized, now_ns());
     }
     take_size(configure, meaning);
+    if ((configure.resizing || was_resizing) && !moves_.idle() && !wanted_ && !held_
+        && !configure.size.empty() && style_.sizable()) {
+        // A reversal can target the current picture while an older resize is still on the wire.
+        wanted_ = meaning.guest_size.value_or(logical_of(picture_));
+    }
     fit_into(configure);
+    ask_for_wanted();
+    if (was_resizing && !configure.resizing) {
+        if (held_ || configure.size.empty() || !style_.sizable()) moves_.reset();
+        else moves_.finish_resize();
+    }
+    if (!configure.resizing) resize_edges_ = 0;
     if (!was_activated && configure.activated) RWIN_DEBUG("focus", "{} activated by the compositor", window());
 }
 
@@ -501,23 +525,21 @@ void WindowMirror::take_size(const ToplevelConfigure& configure, const Configure
         taken_ = Size{};
         return;
     }
-    if (meaning.kind == ConfigureMeaning::Kind::Placed && configure.resizing) return;
     if (configure.size == taken_) return;
     taken_ = configure.size;
     wanted_ = meaning.guest_size;
-    ask_for_wanted();
 }
 
 void WindowMirror::ask_for_wanted() {
     if (!wanted_.has_value() || toplevel_ == nullptr) return;
-    if (logical_of(picture_) == *wanted_) {
+    if (logical_of(picture_) == *wanted_ && moves_.idle()) {
         wanted_.reset();
         return;
     }
     if (in_state()) return;
     const Size picture = ViewMapping::picture_for(*wanted_, scale());
-    const Size padding = window_.picture_padding();
-    moves_.want_size(Size{picture.width + padding.width, picture.height + padding.height}, resize_edges_);
+    moves_.want_size(Size{picture.width + settled_padding_.width, picture.height + settled_padding_.height},
+                     resize_edges_);
 }
 
 void WindowMirror::answered(const Box& asked, const Box& got) {
@@ -531,18 +553,21 @@ void WindowMirror::answered(const Box& asked, const Box& got) {
 void WindowMirror::fit_into(const ToplevelConfigure& configure) {
     if (toplevel_ == nullptr || surface_ == nullptr) return;
     const Size shown = logical_of(shown_picture());
+    const bool resizing = configure.resizing && !held_ && !configure.size.empty();
+    const Size window = resizing ? configure.size : window_size();
     geometry_corner_ = Point{};
-    if ((configure.maximized || configure.fullscreen) && !configure.size.empty()) {
+    if (!configure.size.empty() && (held_ || (configure.maximized && window != configure.size))) {
         fit_given(configure.size, shown);
     } else {
-        const Size window = window_size();
         surface_->crop_to(window);
         if (shown.width < window.width || shown.height < window.height) {
-            surface_->letterbox(Box::of(Point{}, window));
+            if (resize_edges_ & ResizeBorder::kLeft) geometry_corner_.x = std::min(0, shown.width - window.width);
+            if (resize_edges_ & ResizeBorder::kTop) geometry_corner_.y = std::min(0, shown.height - window.height);
+            surface_->letterbox(Box::of(geometry_corner_, window), 0);
         } else {
             surface_->drop_letterbox();
         }
-        toplevel_->set_window_geometry(Box::of(Point{}, window));
+        toplevel_->set_window_geometry(Box::of(geometry_corner_, window));
     }
     surface_->commit();
 }
@@ -556,7 +581,7 @@ void WindowMirror::fit_given(Size given, Size natural) {
         surface_->fit_one_to_one();
         const Point corner{(given.width - natural.width) / 2, (given.height - natural.height) / 2};
         const Box whole{-corner.x, -corner.y, given.width, given.height};
-        surface_->letterbox(whole);
+        surface_->letterbox(whole, configure_.fullscreen ? 0xFF : 0);
         toplevel_->set_window_geometry(whole);
         geometry_corner_ = whole.corner();
     } else {

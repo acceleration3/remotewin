@@ -40,6 +40,12 @@ add_executable(rwin_maximized_position_test
 target_link_libraries(rwin_maximized_position_test PRIVATE rwin::proto)
 add_test(NAME rwin_maximized_position_test COMMAND rwin_maximized_position_test)
 
+add_executable(rwin_latest_moves_test
+    latest_moves_test.cpp
+    "${PROJECT_SOURCE_DIR}/source/guest/windows/latest_moves.cpp")
+target_link_libraries(rwin_latest_moves_test PRIVATE rwin::proto)
+add_test(NAME rwin_latest_moves_test COMMAND rwin_latest_moves_test)
+
 add_executable(rwin_slot_ledger_test
     slot_ledger_test.cpp
     "${PROJECT_SOURCE_DIR}/source/guest/capture/slot_ledger.cpp")

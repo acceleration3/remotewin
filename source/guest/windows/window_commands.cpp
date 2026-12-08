@@ -84,8 +84,8 @@ void place(void* window, const Rect& frame, const Rect& room) {
     const WindowSurface surface{static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(window))};
     if (!surface.valid()) return;
     const bool resized = frame.width != surface.width() || frame.height != surface.height();
-    const std::uint32_t width = resized ? std::min(frame.width, room.width) : frame.width;
-    const std::uint32_t height = resized ? std::min(frame.height, room.height) : frame.height;
+    const std::uint32_t width = frame.width;
+    const std::uint32_t height = frame.height;
     const std::int32_t x = resized ? kept_in(frame.x, room.x, room.width, width) : frame.x;
     const std::int32_t y = resized ? kept_in(frame.y, room.y, room.height, height) : frame.y;
     UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;

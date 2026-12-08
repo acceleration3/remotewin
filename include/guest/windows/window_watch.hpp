@@ -60,6 +60,7 @@ private:
     void run();
     void serve(Parts& parts);
     void pump();
+    void drop_superseded_moves(std::vector<Request>& asked);
     void take(Parts& parts, const Event& event);
     void settle(Parts& parts);
     void keep_maximized_centred(Parts& parts, void* window);

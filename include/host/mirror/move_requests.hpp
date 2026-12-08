@@ -22,6 +22,9 @@ public:
     MoveRequests(EventLoop& loop, Ask ask, Answered answered, Blocked blocked);
 
     void reported(const Box& frame);
+    void begin_resize(std::chrono::milliseconds frame_interval);
+    void finish_resize();
+    void reset();
     void want_size(Size frame, std::uint32_t moving);
     void want_corner(Point corner);
     [[nodiscard]] bool idle() const noexcept {
@@ -40,6 +43,7 @@ private:
     Answered answered_;
     Blocked blocked_;
     std::unique_ptr<EventLoop::Timer> answer_due_;
+    bool resizing_ = false;
     Box reported_;
     std::deque<Box> outstanding_;
     Box reported_when_asked_;

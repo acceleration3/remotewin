@@ -21,6 +21,7 @@ struct ConfigureMeaning {
 
     [[nodiscard]] bool held() const noexcept { return kind == Kind::Maximized || kind == Kind::Fullscreen; }
 
+    [[nodiscard]] static Size work_area_limit(const ToplevelConfigure& configure, Size guest_work_area) noexcept;
     [[nodiscard]] static ConfigureMeaning of(const ToplevelConfigure& configure, const Guest& guest) noexcept;
 };
 

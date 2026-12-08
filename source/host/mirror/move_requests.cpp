@@ -9,7 +9,25 @@
 namespace rwin::host {
 
 MoveRequests::MoveRequests(EventLoop& loop, Ask ask, Answered answered, Blocked blocked)
-    : ask_(std::move(ask)), answered_(std::move(answered)), blocked_(std::move(blocked)), answer_due_(loop.timer([this] { overdue(); })) {}
+    : ask_(std::move(ask)), answered_(std::move(answered)), blocked_(std::move(blocked)),
+      answer_due_(loop.timer([this] { overdue(); })) {}
+
+void MoveRequests::begin_resize(std::chrono::milliseconds ) {
+    resizing_ = true;
+}
+
+void MoveRequests::finish_resize() {
+    resizing_ = false;
+    if (size_ || corner_) ask_next();
+}
+
+void MoveRequests::reset() {
+    resizing_ = false;
+    answer_due_->stop();
+    outstanding_.clear();
+    size_.reset();
+    corner_.reset();
+}
 
 void MoveRequests::reported(const Box& frame) {
     reported_ = frame;
@@ -31,12 +49,22 @@ void MoveRequests::want_size(Size frame, std::uint32_t moving) {
     if (frame.empty()) return;
     size_ = frame;
     moving_ = moving;
-    if (outstanding_.empty()) ask_next();
+    if (resizing_) {
+        ask_next();
+        return;
+    }
+    if (!outstanding_.empty() && answer_due_->active()) return;
+    ask_next();
 }
 
 void MoveRequests::want_corner(Point corner) {
     corner_ = corner;
-    if (outstanding_.empty()) ask_next();
+    if (resizing_) {
+        ask_next();
+        return;
+    }
+    if (!outstanding_.empty() && answer_due_->active()) return;
+    ask_next();
 }
 
 void MoveRequests::ask_next() {
@@ -58,7 +86,7 @@ void MoveRequests::ask_next() {
     }
     size_.reset();
     corner_.reset();
-    if (target == reported_ || (!outstanding_.empty() && target == outstanding_.back())) return;
+    if (target == (outstanding_.empty() ? reported_ : outstanding_.back())) return;
     outstanding_.push_back(target);
     if (outstanding_.size() > kMostOutstanding) outstanding_.pop_front();
     reported_when_asked_ = reported_;

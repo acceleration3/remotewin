@@ -68,6 +68,15 @@ void hyprland_floating_window_said_maximized() {
 }
 
 void hyprland_maximize_and_fullscreen() {
+    const Size client{1916, 1097};
+    const Size guest_room{1920, 1040};
+    const ToplevelConfigure decorated = hyprland(client);
+    auto explorer = guest(Size{1900, 1033});
+    explorer.largest = ConfigureMeaning::work_area_limit(decorated, guest_room);
+    check(ConfigureMeaning::of(decorated, explorer).guest_size == client,
+          "the host client size below the hyprbar can exceed the guest work area");
+    check(ConfigureMeaning::work_area_limit(kwin(client), guest_room) == guest_room,
+          "an ordinary free window keeps the guest work area limit");
     const ConfigureMeaning maximized = ConfigureMeaning::of(hyprland(kHyprlandAlone), guest(kHyprlandHalf));
     check(maximized.kind == Kind::Placed && maximized.guest_size == std::optional<Size>(kHyprlandAlone),
           "Hyprland's own maximise is one more placement");
@@ -89,13 +98,14 @@ void hyprland_before_the_window_is_mapped() {
           "the tile's size is taken before the maximized state arrives");
 }
 
-void a_placement_being_resized_waits() {
+void a_placement_tracks_the_drag() {
     ToplevelConfigure dragging = hyprland(Size{700, 1000});
     dragging.resizing = true;
     const ConfigureMeaning during = ConfigureMeaning::of(dragging, guest(kHyprlandHalf));
-    check(during.kind == Kind::Placed && !during.guest_size.has_value(), "nothing is asked while the tile is resized");
-    const ConfigureMeaning after = ConfigureMeaning::of(hyprland(Size{700, 1000}), guest(kHyprlandHalf));
-    check(after.guest_size == std::optional<Size>(Size{700, 1000}), "the settled size is");
+    check(during.kind == Kind::Placed && !during.held() && during.guest_size == dragging.size,
+          "a maximized+tiled configure requests its size during the drag without holding a maximize");
+    const ConfigureMeaning after = ConfigureMeaning::of(hyprland(dragging.size), guest(dragging.size));
+    check(!after.guest_size.has_value(), "settling at the size already taken asks nothing more");
 }
 
 void a_guest_that_cannot_take_the_size() {
@@ -174,7 +184,7 @@ int main() {
     hyprland_floating_window_said_maximized();
     hyprland_maximize_and_fullscreen();
     hyprland_before_the_window_is_mapped();
-    a_placement_being_resized_waits();
+    a_placement_tracks_the_drag();
     a_guest_that_cannot_take_the_size();
     kwin_maximize_and_restore();
     kwin_quick_tile_and_resize();

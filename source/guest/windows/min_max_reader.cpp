@@ -16,7 +16,8 @@ MinMax read_min_max(void* window, WindowId id) {
     MINMAXINFO info{};
     info.ptMaxSize = {::GetSystemMetrics(SM_CXMAXIMIZED), ::GetSystemMetrics(SM_CYMAXIMIZED)};
     info.ptMinTrackSize = {::GetSystemMetrics(SM_CXMINTRACK), ::GetSystemMetrics(SM_CYMINTRACK)};
-    info.ptMaxTrackSize = {::GetSystemMetrics(SM_CXMAXTRACK), ::GetSystemMetrics(SM_CYMAXTRACK)};
+    const POINT desktop_track{::GetSystemMetrics(SM_CXMAXTRACK), ::GetSystemMetrics(SM_CYMAXTRACK)};
+    info.ptMaxTrackSize = desktop_track;
     DWORD_PTR answer = 0;
     ::SendMessageTimeoutW(static_cast<HWND>(window), WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&info),
                           SMTO_ABORTIFHUNG | SMTO_BLOCK, kAnswerWithinMs, &answer);
@@ -27,8 +28,8 @@ MinMax read_min_max(void* window, WindowId id) {
                   info.ptMaxPosition.y,
                   info.ptMinTrackSize.x,
                   info.ptMinTrackSize.y,
-                  info.ptMaxTrackSize.x,
-                  info.ptMaxTrackSize.y};
+                  info.ptMaxTrackSize.x == desktop_track.x ? 0 : info.ptMaxTrackSize.x,
+                  info.ptMaxTrackSize.y == desktop_track.y ? 0 : info.ptMaxTrackSize.y};
 }
 
 }

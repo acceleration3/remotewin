@@ -202,8 +202,9 @@ void MirrorSurface::commit() {
     wl_surface_commit(surface_);
 }
 
-void MirrorSurface::letterbox(const Box& window) {
-    if (backdrop_ == nullptr) backdrop_ = std::make_unique<Backdrop>(kit_, surface_);
+void MirrorSurface::letterbox(const Box& window, std::uint8_t alpha) {
+    if (backdrop_ == nullptr || backdrop_->alpha() != alpha)
+        backdrop_ = std::make_unique<Backdrop>(kit_, surface_, alpha);
     backdrop_->cover(window);
 }
 
