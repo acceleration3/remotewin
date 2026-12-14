@@ -386,7 +386,7 @@ void WindowMirror::apply_limits() {
         return;
     }
     const PictureLimits picture = picture_limits();
-    toplevel_->limit(logical_limit(picture.smallest), logical_limit(picture.largest));
+    toplevel_->limit(logical_limit(picture.smallest), logical_limit(picture.own_largest));
 }
 
 PictureLimits WindowMirror::picture_limits() const noexcept {
